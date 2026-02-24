@@ -18,6 +18,7 @@ use email::{
     envelope::{
         list::{ListEnvelopes, ListEnvelopesOptions},
     },
+    folder::INBOX,
     folder::list::ListFolders,
     message::{
         copy::CopyMessages, delete::DeleteMessages, get::GetMessages, r#move::MoveMessages,
@@ -90,7 +91,7 @@ async fn main() -> Result<()> {
 
     let mut mode = UnselectedMode::new(keybinds);
 
-    let mut selected_folder = Option::<String>::None;
+    let mut selected_folder: Option<String> = Some(INBOX.to_string());
 
     loop {
         let prompt = match selected_folder.as_ref() {
