@@ -33,7 +33,7 @@ impl ReplCommand {
         let args = &parts[1..];
 
         match cmd {
-            "help" => Ok(Self::Help),
+            "help" | "h" => Ok(Self::Help),
             "select" => {
                 let folder = args.first().map(|s| s.to_string());
                 Ok(Self::Select { folder })
@@ -44,28 +44,8 @@ impl ReplCommand {
                 let mut argv = vec!["list"];
                 argv.extend(args.iter());
 
-                match EnvelopeListCommand::try_parse_from(argv) {
-                    Ok(cmd) => Ok(Self::List(cmd)),
-                    Err(e) => {
-                        // If it's a help request or error, print and return error
-                        if e.kind() == clap::error::ErrorKind::DisplayHelp
-                            || e.kind() == clap::error::ErrorKind::DisplayVersion {
-                            print!("{}", e);
-                            return Err(eyre!(""));
-                        }
-
-                        // Try REPL shorthand: "list 2" means page 2
-                        if args.len() == 1 {
-                            if let Ok(page) = args[0].parse::<usize>() {
-                                return EnvelopeListCommand::try_parse_from(["list", "--page", &page.to_string()])
-                                    .map(Self::List)
-                                    .map_err(|e| eyre!("{}", e));
-                            }
-                        }
-
-                        Err(eyre!("{}", e))
-                    }
-                }
+                let cmd = EnvelopeListCommand::try_parse_from(argv)?;
+                Ok(Self::List(cmd))
             }
             "read" => {
                 let id = args.first().map(|arg| Self::parse_id(arg).unwrap());

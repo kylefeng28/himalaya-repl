@@ -23,6 +23,7 @@ use email::{
         copy::CopyMessages, delete::DeleteMessages, get::GetMessages, r#move::MoveMessages,
         Message,
     },
+    search_query::SearchEmailsQuery,
 };
 use pimalaya_tui::{
     himalaya::{backend::BackendBuilder, config::EnvelopesTable},
@@ -89,19 +90,28 @@ async fn main() -> Result<()> {
 
     let mut mode = UnselectedMode::new(keybinds);
 
-    let mut folder = Option::<String>::None;
+    let mut selected_folder = Option::<String>::None;
 
     loop {
-        let prompt = match folder.as_ref() {
-            Some(folder) => DefaultPrompt::new(
+        let prompt = match selected_folder.as_ref() {
+            Some(selected_folder) => DefaultPrompt::new(
                 DefaultPromptSegment::Basic(String::from("himalaya-repl")),
-                DefaultPromptSegment::Basic(format!("[{folder}]")),
+                DefaultPromptSegment::Basic(format!("[{selected_folder}]")),
             ),
             None => DefaultPrompt::new(
                 DefaultPromptSegment::Basic(String::from("himalaya-repl")),
                 DefaultPromptSegment::Empty,
             ),
         };
+
+        macro_rules! require_selected_folder {
+            ($folder_name:ident) => {
+                let Some($folder_name) = selected_folder.as_deref() else {
+                    eprintln!("Please select a folder first");
+                    continue;
+                };
+            }
+        }
 
         match mode.read_line(&prompt)? {
             Signal::Success(input) => {
@@ -117,34 +127,39 @@ async fn main() -> Result<()> {
                     ReplCommand::Help => {
                         println!("Available commands: {}", COMMANDS.join(", "));
                     }
-                    ReplCommand::Select { folder: Some(f) } => {
-                        folder = Some(f);
-                    }
-                    ReplCommand::Select { folder: None } => {
-                        let folders = backend.list_folders().await?.into_iter().map(|f| f.name);
-                        let f = prompt::item("Select a folder:", folders, None)?;
-                        folder = Some(f);
+                    ReplCommand::Select { folder } => {
+                        let f = match folder {
+                            Some(f) => f,
+                            None => {
+                                let folders = backend.list_folders().await?.into_iter().map(|f| f.name);
+                                prompt::item("Select a folder:", folders, None)?
+                            }
+                        };
+                        selected_folder = Some(f);
                     }
                     ReplCommand::Unselect => {
-                        folder = None;
+                        selected_folder = None;
                     }
                     ReplCommand::List(list_cmd) => {
-                        // If no folder selected and using default INBOX, that's fine
-                        // If folder is selected, use it unless --folder was explicitly provided
-                        let folder_name = if folder.is_some() && list_cmd.folder.name == "INBOX" {
-                            // User has selected a folder and didn't override with --folder
-                            folder.as_ref().unwrap()
-                        } else {
-                            // Use the folder from the command (either explicit or default INBOX)
-                            &list_cmd.folder.name
-                        };
+                        require_selected_folder!(folder_name);
 
                         let page = list_cmd.page.saturating_sub(1);
                         let page_size = list_cmd.page_size.unwrap_or(10);
+                        let query = list_cmd.query
+                            .map(|query| query.join(" ").parse::<SearchEmailsQuery>());
+                        let query = match query {
+                            None => None,
+                            Some(Ok(query)) => Some(query),
+                            Some(Err(err)) => {
+                                eprintln!("Query parse error: {err}");
+                                continue;
+                            }
+                        };
 
                         let opts = ListEnvelopesOptions {
-                            page,
-                            page_size,
+                            page: page,
+                            page_size: page_size,
+                            query: query,
                             ..Default::default()
                         };
                         let envelopes = backend.list_envelopes(folder_name, opts).await?;
@@ -166,35 +181,12 @@ async fn main() -> Result<()> {
 
                         println!("{table}");
                     }
-                    ReplCommand::Read { id: Some(id) } => {
-                        let Some(folder_name) = folder.as_deref() else {
-                            eprintln!("Please select a folder first");
-                            continue;
+                    ReplCommand::Read { id } => {
+                        require_selected_folder!(folder_name);
+                        let id = match id {
+                            Some(id) => id,
+                            None => prompt::usize("Select an envelope identifier:", None)?,
                         };
-
-                        let emails = backend.get_messages(folder_name, &[id]).await?;
-
-                        let mut glue = "";
-                        let mut bodies = String::default();
-
-                        for email in emails.to_vec() {
-                            bodies.push_str(glue);
-
-                            let tpl = email.to_read_tpl(&account_cfg, |tpl| tpl).await?;
-                            bodies.push_str(&tpl);
-
-                            glue = "\n\n";
-                        }
-
-                        println!("{bodies}");
-                    }
-                    ReplCommand::Read { id: None } => {
-                        let Some(folder_name) = folder.as_deref() else {
-                            eprintln!("Please select a folder first");
-                            continue;
-                        };
-
-                        let id = prompt::usize("Select an envelope identifier:", None)?;
 
                         let emails = backend.get_messages(folder_name, &[id]).await?;
 
@@ -220,10 +212,7 @@ async fn main() -> Result<()> {
                         editor::edit_tpl_with_editor(account_cfg.clone(), &backend, tpl).await?;
                     }
                     ReplCommand::Reply { id, all } => {
-                        let Some(folder_name) = folder.as_deref() else {
-                            eprintln!("Please select a folder first");
-                            continue;
-                        };
+                        require_selected_folder!(folder_name);
 
                         let id = match id {
                             Some(id) => id,
@@ -245,10 +234,7 @@ async fn main() -> Result<()> {
                         editor::edit_tpl_with_editor(account_cfg.clone(), &backend, tpl).await?;
                     }
                     ReplCommand::Forward { id } => {
-                        let Some(folder_name) = folder.as_deref() else {
-                            eprintln!("Please select a folder first");
-                            continue;
-                        };
+                        require_selected_folder!(folder_name);
 
                         let id = match id {
                             Some(id) => id,
@@ -267,10 +253,7 @@ async fn main() -> Result<()> {
                         editor::edit_tpl_with_editor(account_cfg.clone(), &backend, tpl).await?;
                     }
                     ReplCommand::Copy { id, target } => {
-                        let Some(source) = folder.as_deref() else {
-                            eprintln!("Please select a folder first");
-                            continue;
-                        };
+                        require_selected_folder!(source);
 
                         let id = match id {
                             Some(id) => id,
@@ -296,10 +279,7 @@ async fn main() -> Result<()> {
                             .await?;
                     }
                     ReplCommand::Move { id, target } => {
-                        let Some(source) = folder.as_deref() else {
-                            eprintln!("Please select a folder first");
-                            continue;
-                        };
+                        require_selected_folder!(source);
 
                         let id = match id {
                             Some(id) => id,
@@ -325,10 +305,7 @@ async fn main() -> Result<()> {
                             .await?;
                     }
                     ReplCommand::Delete { id } => {
-                        let Some(folder_name) = folder.as_deref() else {
-                            eprintln!("Please select a folder first");
-                            continue;
-                        };
+                        require_selected_folder!(folder_name);
 
                         let id = match id {
                             Some(id) => id,
