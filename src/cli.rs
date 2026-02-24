@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use clap::Parser;
-use pimalaya_tui::cli::arg::path_parser;
+use pimalaya_tui::terminal::cli::arg::path_parser;
 
 #[derive(Parser, Debug)]
 #[command(name = "himalaya", author, version, about)]

@@ -11,10 +11,10 @@ use email::{
     template::Template,
 };
 use mml::MmlCompilerBuilder;
-use pimalaya_tui::prompt;
-use process::SingleCommand;
+use pimalaya_tui::terminal::prompt;
+use process::Command;
 
-use crate::backend::Backend;
+use pimalaya_tui::himalaya::backend::Backend;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PreEditChoice {
@@ -201,7 +201,7 @@ pub async fn open_with_tpl(tpl: Template) -> Result<Template> {
 
     tracing::debug!("open editor");
     let editor = env::var("EDITOR").context("cannot get editor from env var")?;
-    SingleCommand::from(format!("{editor} {}", &path.to_string_lossy()))
+    Command::from(format!("{editor} {}", &path.to_string_lossy()))
         .with_output_piped(false)
         .run()
         .await
