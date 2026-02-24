@@ -18,6 +18,10 @@ pub enum ReplCommand {
 }
 
 impl ReplCommand {
+    fn parse_id(id_str: &str) -> Result<usize> {
+        id_str.parse().map_err(|_| eyre!("invalid message id"))
+    }
+
     pub fn parse(input: &str) -> Result<Self> {
         let parts: Vec<&str> = input.trim().split_whitespace().collect();
 
@@ -29,13 +33,13 @@ impl ReplCommand {
         let args = &parts[1..];
 
         match cmd {
-            "help" | "h" => Ok(Self::Help),
+            "help" => Ok(Self::Help),
             "select" => {
                 let folder = args.first().map(|s| s.to_string());
                 Ok(Self::Select { folder })
             }
             "unselect" => Ok(Self::Unselect),
-            "list" | "ls" => {
+            "list" => {
                 // Try parsing with clap first (supports --page, --help, etc.)
                 let mut argv = vec!["list"];
                 argv.extend(args.iter());
@@ -64,55 +68,31 @@ impl ReplCommand {
                 }
             }
             "read" => {
-                let id = if let Some(id_str) = args.first() {
-                    Some(id_str.parse().map_err(|_| eyre!("invalid message id"))?)
-                } else {
-                    None
-                };
+                let id = args.first().map(|arg| Self::parse_id(arg).unwrap());
                 Ok(Self::Read { id })
             }
             "write" => Ok(Self::Write),
             "reply" => {
-                let id = if let Some(id_str) = args.first() {
-                    Some(id_str.parse().map_err(|_| eyre!("invalid message id"))?)
-                } else {
-                    None
-                };
+                let id = args.first().map(|arg| Self::parse_id(arg).unwrap());
                 let all = args.iter().any(|s| *s == "--all" || *s == "-a");
                 Ok(Self::Reply { id, all })
             }
             "forward" => {
-                let id = if let Some(id_str) = args.first() {
-                    Some(id_str.parse().map_err(|_| eyre!("invalid message id"))?)
-                } else {
-                    None
-                };
+                let id = args.first().map(|arg| Self::parse_id(arg).unwrap());
                 Ok(Self::Forward { id })
             }
             "copy" => {
-                let id = if let Some(id_str) = args.first() {
-                    Some(id_str.parse().map_err(|_| eyre!("invalid message id"))?)
-                } else {
-                    None
-                };
+                let id = args.first().map(|arg| Self::parse_id(arg).unwrap());
                 let target = args.get(1).map(|s| s.to_string());
                 Ok(Self::Copy { id, target })
             }
-            "move" | "mv" => {
-                let id = if let Some(id_str) = args.first() {
-                    Some(id_str.parse().map_err(|_| eyre!("invalid message id"))?)
-                } else {
-                    None
-                };
+            "move" => {
+                let id = args.first().map(|arg| Self::parse_id(arg).unwrap());
                 let target = args.get(1).map(|s| s.to_string());
                 Ok(Self::Move { id, target })
             }
-            "delete" | "rm" => {
-                let id = if let Some(id_str) = args.first() {
-                    Some(id_str.parse().map_err(|_| eyre!("invalid message id"))?)
-                } else {
-                    None
-                };
+            "delete" => {
+                let id = args.first().map(|arg| Self::parse_id(arg).unwrap());
                 Ok(Self::Delete { id })
             }
             _ => Err(eyre!("{cmd}: command not found")),
