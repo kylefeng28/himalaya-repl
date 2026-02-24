@@ -48,6 +48,7 @@ pgp-gpg = ["email-lib/pgp-gpg", "mml-lib/pgp-gpg", "pgp"]
 pgp-native = ["email-lib/pgp-native", "mml-lib/pgp-native", "pgp"]
 
 [dependencies]
+himalaya = { path = "../himalaya", default-features = false }
 ariadne = "0.2"
 async-trait = "0.1"
 clap = { version = "4.4", features = ["derive", "env", "wrap_help"] }

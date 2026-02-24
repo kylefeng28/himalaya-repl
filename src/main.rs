@@ -1,5 +1,6 @@
 pub mod account;
 pub mod cli;
+pub mod command;
 pub mod config;
 pub mod editor;
 
@@ -38,11 +39,12 @@ use reedline::{
 };
 
 use crate::{
+    command::ReplCommand,
     config::{KeybindsStyle, TomlConfig},
 };
 
-static COMMANDS: [&str; 11] = [
-    "help", "select", "unselect", "list", "read", "write", "reply", "forward", "copy", "move",
+static COMMANDS: [&str; 13] = [
+    "help", "select", "unselect", "list", "ls", "read", "write", "reply", "forward", "copy", "move", "mv",
     "delete",
 ];
 
@@ -102,174 +104,241 @@ async fn main() -> Result<()> {
         };
 
         match mode.read_line(&prompt)? {
-            Signal::Success(cmd) => match cmd.trim() {
-                "help" | "h" => {
-                    println!("Available commands: {}", COMMANDS.join(", "));
-                }
-                "select" => {
-                    let folders = backend.list_folders().await?.into_iter().map(|f| f.name);
-                    let f = prompt::item("Select a folder:", folders, None)?;
-                    folder = Some(f);
-                }
-                "unselect" => {
-                    folder = None;
-                }
-                "list" => {
-                    let Some(folder) = folder.as_deref() else {
-                        eprintln!("Please select a folder first");
+            Signal::Success(input) => {
+                let cmd = match ReplCommand::parse(&input) {
+                    Ok(cmd) => cmd,
+                    Err(err) => {
+                        eprintln!("{err}");
                         continue;
-                    };
-
-                    let opts = ListEnvelopesOptions {
-                        page_size: 10,
-                        ..Default::default()
-                    };
-                    let envelopes = backend.list_envelopes(folder, opts).await?;
-                    let table = EnvelopesTable::from(envelopes)
-                        .with_some_preset(toml_account_cfg.envelope_list_table_preset())
-                        .with_some_unseen_char(toml_account_cfg.envelope_list_table_unseen_char())
-                        .with_some_replied_char(toml_account_cfg.envelope_list_table_replied_char())
-                        .with_some_flagged_char(toml_account_cfg.envelope_list_table_flagged_char())
-                        .with_some_attachment_char(
-                            toml_account_cfg.envelope_list_table_attachment_char(),
-                        )
-                        .with_some_id_color(toml_account_cfg.envelope_list_table_id_color())
-                        .with_some_flags_color(toml_account_cfg.envelope_list_table_flags_color())
-                        .with_some_subject_color(
-                            toml_account_cfg.envelope_list_table_subject_color(),
-                        )
-                        .with_some_sender_color(toml_account_cfg.envelope_list_table_sender_color())
-                        .with_some_date_color(toml_account_cfg.envelope_list_table_date_color());
-
-                    println!("{table}");
-                }
-                "read" => {
-                    let Some(folder) = folder.as_deref() else {
-                        eprintln!("Please select a folder first");
-                        continue;
-                    };
-
-                    let id = prompt::usize("Select an envelope identifier:", None)?;
-
-                    let emails = backend.get_messages(folder, &[id]).await?;
-
-                    let mut glue = "";
-                    let mut bodies = String::default();
-
-                    for email in emails.to_vec() {
-                        bodies.push_str(glue);
-
-                        let tpl = email.to_read_tpl(&account_cfg, |tpl| tpl).await?;
-                        bodies.push_str(&tpl);
-
-                        glue = "\n\n";
                     }
+                };
 
-                    println!("{bodies}");
-                }
-                "write" => {
-                    let tpl = Message::new_tpl_builder(account_cfg.clone())
-                        .build()
-                        .await?;
-
-                    editor::edit_tpl_with_editor(account_cfg.clone(), &backend, tpl).await?;
-                }
-                "reply" => {
-                    let Some(folder) = folder.as_deref() else {
-                        eprintln!("Please select a folder first");
-                        continue;
-                    };
-
-                    let id = prompt::usize("Select an envelope identifier:", None)?;
-                    let reply_all = prompt::bool("Reply to all recipients?", false)?;
-
-                    let tpl = backend
-                        .get_messages(folder, &[id])
-                        .await?
-                        .first()
-                        .ok_or(eyre!("cannot find message {id}"))?
-                        .to_reply_tpl_builder(account_cfg.clone())
-                        .with_reply_all(reply_all)
-                        .build()
-                        .await?;
-
-                    editor::edit_tpl_with_editor(account_cfg.clone(), &backend, tpl).await?;
-                }
-                "forward" => {
-                    let Some(folder) = folder.as_deref() else {
-                        eprintln!("Please select a folder first");
-                        continue;
-                    };
-
-                    let id = prompt::usize("Select an envelope identifier:", None)?;
-
-                    let tpl = backend
-                        .get_messages(folder, &[id])
-                        .await?
-                        .first()
-                        .ok_or(eyre!("cannot find message"))?
-                        .to_forward_tpl_builder(account_cfg.clone())
-                        .build()
-                        .await?;
-
-                    editor::edit_tpl_with_editor(account_cfg.clone(), &backend, tpl).await?;
-                }
-                "copy" => {
-                    let Some(source) = folder.as_deref() else {
-                        eprintln!("Please select a folder first");
-                        continue;
-                    };
-
-                    let folders = backend.list_folders().await?.into_iter().filter_map(|f| {
-                        if f.name == source {
-                            None
+                match cmd {
+                    ReplCommand::Help => {
+                        println!("Available commands: {}", COMMANDS.join(", "));
+                    }
+                    ReplCommand::Select { folder: Some(f) } => {
+                        folder = Some(f);
+                    }
+                    ReplCommand::Select { folder: None } => {
+                        let folders = backend.list_folders().await?.into_iter().map(|f| f.name);
+                        let f = prompt::item("Select a folder:", folders, None)?;
+                        folder = Some(f);
+                    }
+                    ReplCommand::Unselect => {
+                        folder = None;
+                    }
+                    ReplCommand::List(list_cmd) => {
+                        // If no folder selected and using default INBOX, that's fine
+                        // If folder is selected, use it unless --folder was explicitly provided
+                        let folder_name = if folder.is_some() && list_cmd.folder.name == "INBOX" {
+                            // User has selected a folder and didn't override with --folder
+                            folder.as_ref().unwrap()
                         } else {
-                            Some(f.name)
+                            // Use the folder from the command (either explicit or default INBOX)
+                            &list_cmd.folder.name
+                        };
+
+                        let page = list_cmd.page.saturating_sub(1);
+                        let page_size = list_cmd.page_size.unwrap_or(10);
+
+                        let opts = ListEnvelopesOptions {
+                            page,
+                            page_size,
+                            ..Default::default()
+                        };
+                        let envelopes = backend.list_envelopes(folder_name, opts).await?;
+                        let table = EnvelopesTable::from(envelopes)
+                            .with_some_preset(toml_account_cfg.envelope_list_table_preset())
+                            .with_some_unseen_char(toml_account_cfg.envelope_list_table_unseen_char())
+                            .with_some_replied_char(toml_account_cfg.envelope_list_table_replied_char())
+                            .with_some_flagged_char(toml_account_cfg.envelope_list_table_flagged_char())
+                            .with_some_attachment_char(
+                                toml_account_cfg.envelope_list_table_attachment_char(),
+                            )
+                            .with_some_id_color(toml_account_cfg.envelope_list_table_id_color())
+                            .with_some_flags_color(toml_account_cfg.envelope_list_table_flags_color())
+                            .with_some_subject_color(
+                                toml_account_cfg.envelope_list_table_subject_color(),
+                            )
+                            .with_some_sender_color(toml_account_cfg.envelope_list_table_sender_color())
+                            .with_some_date_color(toml_account_cfg.envelope_list_table_date_color());
+
+                        println!("{table}");
+                    }
+                    ReplCommand::Read { id: Some(id) } => {
+                        let Some(folder_name) = folder.as_deref() else {
+                            eprintln!("Please select a folder first");
+                            continue;
+                        };
+
+                        let emails = backend.get_messages(folder_name, &[id]).await?;
+
+                        let mut glue = "";
+                        let mut bodies = String::default();
+
+                        for email in emails.to_vec() {
+                            bodies.push_str(glue);
+
+                            let tpl = email.to_read_tpl(&account_cfg, |tpl| tpl).await?;
+                            bodies.push_str(&tpl);
+
+                            glue = "\n\n";
                         }
-                    });
 
-                    let id = prompt::usize("Select an envelope identifier:", None)?;
-                    let target = prompt::item("Select a target folder:", folders, None)?;
+                        println!("{bodies}");
+                    }
+                    ReplCommand::Read { id: None } => {
+                        let Some(folder_name) = folder.as_deref() else {
+                            eprintln!("Please select a folder first");
+                            continue;
+                        };
 
-                    backend
-                        .copy_messages(source, &target, &[id])
-                        .await?;
-                }
-                "move" => {
-                    let Some(source) = folder.as_deref() else {
-                        eprintln!("Please select a folder first");
-                        continue;
-                    };
+                        let id = prompt::usize("Select an envelope identifier:", None)?;
 
-                    let folders = backend.list_folders().await?.into_iter().filter_map(|f| {
-                        if f.name == source {
-                            None
-                        } else {
-                            Some(f.name)
+                        let emails = backend.get_messages(folder_name, &[id]).await?;
+
+                        let mut glue = "";
+                        let mut bodies = String::default();
+
+                        for email in emails.to_vec() {
+                            bodies.push_str(glue);
+
+                            let tpl = email.to_read_tpl(&account_cfg, |tpl| tpl).await?;
+                            bodies.push_str(&tpl);
+
+                            glue = "\n\n";
                         }
-                    });
 
-                    let id = prompt::usize("Select an envelope identifier:", None)?;
-                    let target = prompt::item("Select a target folder:", folders, None)?;
+                        println!("{bodies}");
+                    }
+                    ReplCommand::Write => {
+                        let tpl = Message::new_tpl_builder(account_cfg.clone())
+                            .build()
+                            .await?;
 
-                    backend
-                        .move_messages(source, &target, &[id])
-                        .await?;
+                        editor::edit_tpl_with_editor(account_cfg.clone(), &backend, tpl).await?;
+                    }
+                    ReplCommand::Reply { id, all } => {
+                        let Some(folder_name) = folder.as_deref() else {
+                            eprintln!("Please select a folder first");
+                            continue;
+                        };
+
+                        let id = match id {
+                            Some(id) => id,
+                            None => prompt::usize("Select an envelope identifier:", None)?,
+                        };
+
+                        let reply_all = all || prompt::bool("Reply to all recipients?", false)?;
+
+                        let tpl = backend
+                            .get_messages(folder_name, &[id])
+                            .await?
+                            .first()
+                            .ok_or(eyre!("cannot find message {id}"))?
+                            .to_reply_tpl_builder(account_cfg.clone())
+                            .with_reply_all(reply_all)
+                            .build()
+                            .await?;
+
+                        editor::edit_tpl_with_editor(account_cfg.clone(), &backend, tpl).await?;
+                    }
+                    ReplCommand::Forward { id } => {
+                        let Some(folder_name) = folder.as_deref() else {
+                            eprintln!("Please select a folder first");
+                            continue;
+                        };
+
+                        let id = match id {
+                            Some(id) => id,
+                            None => prompt::usize("Select an envelope identifier:", None)?,
+                        };
+
+                        let tpl = backend
+                            .get_messages(folder_name, &[id])
+                            .await?
+                            .first()
+                            .ok_or(eyre!("cannot find message"))?
+                            .to_forward_tpl_builder(account_cfg.clone())
+                            .build()
+                            .await?;
+
+                        editor::edit_tpl_with_editor(account_cfg.clone(), &backend, tpl).await?;
+                    }
+                    ReplCommand::Copy { id, target } => {
+                        let Some(source) = folder.as_deref() else {
+                            eprintln!("Please select a folder first");
+                            continue;
+                        };
+
+                        let id = match id {
+                            Some(id) => id,
+                            None => prompt::usize("Select an envelope identifier:", None)?,
+                        };
+
+                        let target = match target {
+                            Some(t) => t,
+                            None => {
+                                let folders = backend.list_folders().await?.into_iter().filter_map(|f| {
+                                    if f.name == source {
+                                        None
+                                    } else {
+                                        Some(f.name)
+                                    }
+                                });
+                                prompt::item("Select a target folder:", folders, None)?
+                            }
+                        };
+
+                        backend
+                            .copy_messages(source, &target, &[id])
+                            .await?;
+                    }
+                    ReplCommand::Move { id, target } => {
+                        let Some(source) = folder.as_deref() else {
+                            eprintln!("Please select a folder first");
+                            continue;
+                        };
+
+                        let id = match id {
+                            Some(id) => id,
+                            None => prompt::usize("Select an envelope identifier:", None)?,
+                        };
+
+                        let target = match target {
+                            Some(t) => t,
+                            None => {
+                                let folders = backend.list_folders().await?.into_iter().filter_map(|f| {
+                                    if f.name == source {
+                                        None
+                                    } else {
+                                        Some(f.name)
+                                    }
+                                });
+                                prompt::item("Select a target folder:", folders, None)?
+                            }
+                        };
+
+                        backend
+                            .move_messages(source, &target, &[id])
+                            .await?;
+                    }
+                    ReplCommand::Delete { id } => {
+                        let Some(folder_name) = folder.as_deref() else {
+                            eprintln!("Please select a folder first");
+                            continue;
+                        };
+
+                        let id = match id {
+                            Some(id) => id,
+                            None => prompt::usize("Select an envelope identifier:", None)?,
+                        };
+
+                        backend.delete_messages(folder_name, &[id]).await?;
+                    }
                 }
-                "delete" => {
-                    let Some(folder) = folder.as_deref() else {
-                        eprintln!("Please select a folder first");
-                        continue;
-                    };
-
-                    let id = prompt::usize("Select an envelope identifier:", None)?;
-
-                    backend.delete_messages(folder, &[id]).await?;
-                }
-                cmd => {
-                    eprintln!("{cmd}: command not found");
-                }
-            },
+            }
             Signal::CtrlD | Signal::CtrlC => {
                 println!("Bye!");
                 break;
